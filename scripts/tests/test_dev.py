@@ -65,7 +65,8 @@ class DeveloperScriptsTests(unittest.TestCase):
             commands = [call.args for call in run.call_args_list]
             for abi in dev.ANDROID_ABIS:
                 self.assertIn(abi, commands[0])
-            self.assertIn("23", commands[0])
+            self.assertEqual(commands[0][2:4], ("--platform", "23"))
+            self.assertNotIn("-p", commands[0])
             self.assertEqual(commands[1], ("gradle", "assembleRelease"))
             self.assertEqual(run.call_args_list[1].kwargs["cwd"], dev.ANDROID)
 

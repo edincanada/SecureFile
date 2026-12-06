@@ -100,7 +100,7 @@ def build_android(package=False):
     if package:
         require_tools("gradle")
     targets = [part for abi in ANDROID_ABIS for part in ("-t", abi)]
-    run("cargo", "ndk", "-p", "23", *targets,
+    run("cargo", "ndk", "--platform", "23", *targets,
         "-o", ANDROID / "src" / "main" / "jniLibs", "build", "--release")
     if package:
         run("gradle", "assembleRelease", cwd=ANDROID)

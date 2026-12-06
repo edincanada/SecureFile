@@ -15,7 +15,7 @@
  */
 
 use super::*;
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 // Test-only provider: never compiled into a normal release.
 struct TestStore([u8;32]);
 impl KeyStore for TestStore {
@@ -94,19 +94,48 @@ fn rejects_symlinks() {
 fn concurrent_readers_writers_no_partial_plaintext() {
     let (_dir,lib,store) = setup();
     let lib = Arc::new(lib); let store = Arc::new(store);
+    let start = Arc::new(Barrier::new(8));
     lib.write_with(&*store,"shared",&vec![1;4096]).unwrap();
     let threads: Vec<_> = (1..=8u8).map(|byte| {
-        let lib=lib.clone(); let store=store.clone();
+        let lib=lib.clone(); let store=store.clone(); let start=start.clone();
         std::thread::spawn(move || {
             let data = vec![byte;4096];
+            start.wait();
             for _ in 0..20 {
-                lib.write_with(&*store,"shared",&data).unwrap();
-                let read = lib.read_with(&*store,"shared").unwrap();
+                retry_concurrent_io(|| lib.write_with(&*store,"shared",&data)).unwrap();
+                let read = retry_concurrent_io(|| lib.read_with(&*store,"shared")).unwrap();
                 assert_eq!(read.len(),4096); assert!(read.iter().all(|x| *x == read[0]));
+                assert!((1..=8).contains(&read[0]));
             }
         })
     }).collect();
     for t in threads { t.join().unwrap(); }
+    let read = lib.read_with(&*store,"shared").unwrap();
+    assert_eq!(read.len(),4096); assert!(read.iter().all(|x| *x == read[0]));
+    assert!((1..=8).contains(&read[0]));
+}
+
+// Windows can temporarily reject an atomic replacement while another thread
+// accesses the same file. The public API returns these OS errors to callers;
+// retry only here so the test checks complete payloads under contention.
+fn retry_concurrent_io<T>(mut operation: impl FnMut() -> Result<T>) -> Result<T> {
+    #[cfg(windows)]
+    {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match operation() {
+                // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+                Err(Error::Io(error)) if matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                    && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    operation()
 }
 #[test]
 fn known_aes_gcm_vector() {
