@@ -1,0 +1,3 @@
+-keep class io.securefile.AndroidKeyStoreBridge { *; }
+-keep class io.securefile.SecureFile { *; }
+-keep class io.securefile.SecureFileException { *; }

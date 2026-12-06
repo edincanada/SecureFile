@@ -1,0 +1,9 @@
+/target/
+/dist/
+/coverage/
+**/build/
+**/.gradle/
+**/jniLibs/
+**/obj/
+**/bin/
+__pycache__/

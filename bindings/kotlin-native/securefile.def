@@ -1,0 +1,5 @@
+headers = securefile.h
+package = io.securefile.cinterop
+linkerOpts.ios = -lsecurefile -framework Security -framework CoreFoundation
+linkerOpts.osx = -lsecurefile -framework Security -framework CoreFoundation
+linkerOpts.mingw = -lsecurefile -lcrypt32
