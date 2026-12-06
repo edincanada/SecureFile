@@ -61,9 +61,13 @@ class ReleaseTests(unittest.TestCase):
             root = Path(temporary)
             first = self.bundle(root)
             second = self.bundle(root, "ios", commit="c" * 40)
-            with patch.object(release, "gh") as gh:
-                self.assertEqual(self.invoke("upload", str(first), str(second)), 1)
+            error = io.StringIO()
+            with patch.object(release, "gh") as gh, redirect_stderr(error):
+                self.assertEqual(release.main(["upload", str(first), str(second)]), 1)
                 gh.assert_not_called()
+            self.assertIn(first.name, error.getvalue())
+            self.assertIn(second.name, error.getvalue())
+            self.assertIn("source_commit=" + "c" * 40, error.getvalue())
 
     def test_source_tag_must_match_the_package_version(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -124,6 +128,58 @@ class ReleaseTests(unittest.TestCase):
             with patch.object(release, "ROOT", root):
                 self.assertEqual(self.invoke("prepare", "--platform", "source", "--output", str(root / "output")), 1)
             self.assertEqual(list((root / "output").glob("*.zip")), [])
+
+    @unittest.skipUnless(shutil.which("git"), "Git needed for snapshot integration")
+    def test_source_and_native_lock_hashes_match_across_git_line_endings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            root.mkdir()
+            lock = b'version = 4\n\n# reviewed dependency graph\n'
+            (root / "Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+            (root / "Cargo.lock").write_bytes(lock)
+            for name in ("include", "bindings"):
+                (root / name).mkdir()
+                (root / name / "fixture.txt").write_text("fixture")
+            for name in ("README.md", "LICENSE", "RELEASING.md", "CONSUMING.md"):
+                (root / name).write_text("fixture")
+            self.init_repo(root)
+            manifests = []
+            for index, (selected, autocrlf) in enumerate((("source", "false"), ("source", "true"), ("windows", "true"))):
+                with self.subTest(platform=selected, autocrlf=autocrlf):
+                    subprocess.run(["git", "config", "core.autocrlf", autocrlf], cwd=root, check=True)
+                    output = Path(temporary) / f"output-{index}"
+                    with patch.object(release, "ROOT", root), \
+                            patch.object(release.dev, "select_platform", return_value=selected), \
+                            patch.object(release, "build_platform", return_value="x86_64-pc-windows-msvc"):
+                        self.assertEqual(self.invoke("prepare", "--platform", selected, "--output", str(output)), 0)
+                    archive = next(output.glob("*.zip"))
+                    manifests.append(release.inspect_bundle(archive))
+                    with zipfile.ZipFile(archive) as bundle:
+                        self.assertEqual(bundle.read("source/Cargo.lock" if selected == "source" else "Cargo.lock"), lock)
+            self.assertEqual(len({release.release_marker(item) for item in manifests}), 1)
+
+    def test_build_cannot_change_the_release_lockfile(self):
+        def change_lock(snapshot, stage, selected):
+            (snapshot / "Cargo.lock").write_text("changed lockfile")
+            return "x86_64-pc-windows-msvc"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            root.mkdir()
+            (root / "Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+            (root / "Cargo.lock").write_text("reviewed lockfile")
+            for name in ("include", "bindings"):
+                (root / name).mkdir()
+                (root / name / "fixture.txt").write_text("fixture")
+            for name in ("README.md", "LICENSE", "RELEASING.md", "CONSUMING.md"):
+                (root / name).write_text("fixture")
+            self.init_repo(root)
+            output = Path(temporary) / "output"
+            with patch.object(release, "ROOT", root), \
+                    patch.object(release.dev, "select_platform", return_value="windows"), \
+                    patch.object(release, "build_platform", side_effect=change_lock):
+                self.assertEqual(self.invoke("prepare", "--output", str(output)), 1)
+            self.assertEqual(list(output.iterdir()), [])
 
     def test_new_release_is_draft_in_fixed_repository_and_uploads_checksum(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -140,7 +140,10 @@ def prepare(args):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="securefile-release-") as temporary:
         work = Path(temporary)
-        command("git", "archive", "--format=zip", "-o", work / "source.zip", "HEAD")
+        # git archive applies working-tree conversion, including a Windows
+        # runner's core.autocrlf. Use identical snapshot bytes on every host.
+        command("git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                "archive", "--format=zip", "-o", work / "source.zip", "HEAD")
         snapshot = work / "source"
         with zipfile.ZipFile(work / "source.zip") as source:
             source.extractall(snapshot)
@@ -148,6 +151,7 @@ def prepare(args):
         lock = snapshot / "Cargo.lock"
         if not lock.is_file():
             raise RuntimeError("Generate, review and commit Cargo.lock before releasing: cargo generate-lockfile")
+        lock_sha256 = digest(lock)
         stage = work / "bundle"
         stage.mkdir()
         if selected == "source":
@@ -159,8 +163,10 @@ def prepare(args):
             for name in ("README.md", "LICENSE", "RELEASING.md", "CONSUMING.md", "Cargo.lock"):
                 copy_file(snapshot / name, stage / name)
             target = build_platform(snapshot, stage, selected)
+        if digest(lock) != lock_sha256:
+            raise RuntimeError("Cargo.lock changed during the release build; no bundle was created.")
         metadata = {"version": version, "source_commit": commit,
-                    "lock_sha256": digest(lock), "target": target}
+                    "lock_sha256": lock_sha256, "target": target}
         archive_bundle(stage, output, f"securefile-{version}-{target}", metadata)
 
 
@@ -224,7 +230,10 @@ def upload(args):
     metadata = manifests[0]
     marker = release_marker(metadata)
     if any(release_marker(item) != marker for item in manifests):
-        raise RuntimeError("All bundles must have the same version, source commit and Cargo.lock.")
+        details = "\n".join(
+            f"  {path.name}: version={item['version']}, source_commit={item['source_commit']}, "
+            f"lock_sha256={item['lock_sha256']}" for path, item in zip(paths, manifests))
+        raise RuntimeError("All bundles must have the same version, source commit and Cargo.lock.\n" + details)
     if len({path.name for path in paths}) != len(paths):
         raise RuntimeError("Duplicate asset names were supplied.")
     body = release_notes(metadata, args.notes)
