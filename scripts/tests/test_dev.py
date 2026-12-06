@@ -1,3 +1,17 @@
+# Copyright 2026 Ed Arvelaez
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Check orchestration and failure handling without requiring native toolchains."""
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -136,7 +150,10 @@ class DeveloperScriptsTests(unittest.TestCase):
                 self.assertIsNone(re.search(dev.COVERAGE_EXCLUDE, path))
 
     def test_vscode_tasks_resolve_to_valid_shared_commands(self):
-        config = json.loads((dev.ROOT / ".vscode" / "tasks.json").read_text(encoding="utf-8"))
+        text = (dev.ROOT / ".vscode" / "tasks.json").read_text(encoding="utf-8")
+        # VS Code accepts JSONC; remove only the leading license block for json.loads.
+        text = re.sub(r"\A/\*.*?\*/\s*", "", text, count=1, flags=re.DOTALL)
+        config = json.loads(text)
         labels = set()
         defaults = set()
         for task in config["tasks"]:
