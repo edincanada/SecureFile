@@ -58,3 +58,15 @@ Suggested release gates: resolve and lock dependencies; cargo fmt/check/test/bui
 - Generated Cargo.lock with Cargo from a temporary, isolated Rust 1.100.1 toolchain. CARGO_HOME and RUSTUP_HOME were scoped to a temporary directory; the user's persistent PATH and normal Rust installation were not changed. Earlier notes about the absent lockfile/toolchain describe the state before this step.
 - `cargo metadata --locked --format-version 1` successfully resolved the committed-manifest dependency selection: 64 packages including securefile (63 dependency packages). All dependencies that declare a Rust minimum declare a version no greater than the crate's Rust 1.85 minimum. This is a manifest/MSRV check, not an actual build with Rust 1.85 or a vulnerability audit.
 - Cargo.lock is present but not committed. No native build/test or release publication was performed as part of lockfile generation.
+
+## Workflow trigger filtering (Windows checkout, 2026-12-06)
+
+- Restricted the CI workflow's automatic trigger to pushes to `develop` and removed its pull-request trigger, so updates to feature branches do not start the full CI matrix. Release-tag pushes still trigger only the separate `release-*` release workflow. Both workflows retain manual dispatch.
+- Parsed both workflow YAML files and checked the branch/tag/event filters locally. No remote workflow run was triggered as part of this change.
+
+
+## Release path includes full develop CI (Windows checkout, 2026-12-06)
+
+- Enabled `workflow_call` on ci.yml and added a reusable CI job in release.yml after source/tag validation. Release packaging and upload/publication explicitly depend on successful full CI. Develop and releases therefore use the same Linux/macOS/Windows tests, coverage and builds plus Android/iOS builds. Release packaging/publication adds to that shared baseline. Manual draft runs follow the same full-CI gate.
+- Pinned CI checkouts to the triggering commit and disabled persisted checkout credentials. No release secret is passed to the reusable CI. Existing develop-only push filters, release-tag filters and manual triggers are preserved.
+- Locally parsed both workflow YAML files and checked the shared workflow reference, original CI job coverage, triggering commit, permissions, secret isolation and dependency gates. No hosted CI build or release was run here.

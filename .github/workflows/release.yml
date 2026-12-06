@@ -58,9 +58,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  ci:
+    name: Full develop CI
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Prepare ${{ matrix.name }}
-    needs: validate
+    needs: [validate, ci]
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +128,7 @@ jobs:
 
   upload:
     name: Upload to SecureFile-Release
-    needs: [validate, build]
+    needs: [validate, ci, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
