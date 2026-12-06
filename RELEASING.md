@@ -2,7 +2,7 @@
 
 # Creating a release
 
-`scripts/release.py` creates versioned archives locally, then uploads them to a **draft** GitHub release in [edincanada/SecureFile-Release](https://github.com/edincanada/SecureFile-Release). Its destination is fixed in the script; your source repository's remotes are untouched. Local preparation does not need a token; uploads use the token described below. Run commands from this checkout, or invoke the script by absolute path. Python 3.10+ is required; use `python3` instead of `python` on macOS/Linux.
+`scripts/release.py` creates versioned archives locally, then uploads them to a GitHub release (a **draft** by default; `--publish` publishes after all uploads succeed) in [edincanada/SecureFile-Release](https://github.com/edincanada/SecureFile-Release). Its destination is fixed in the script; your source repository's remotes are untouched. Local preparation does not need a token; uploads use the token described below. Run commands from this checkout, or invoke the script by absolute path. Python 3.10+ is required; use `python3` instead of `python` on macOS/Linux.
 
 ## One-time token and repository setup
 
@@ -42,19 +42,59 @@ No `gh auth login` is needed when using `GH_TOKEN`. The variable applies only to
 
 A 404 can mean the repo is private and the token cannot see it. Check repository selection, expiration, owner and approvals. A 403 can indicate inadequate permissions or repository policy. The script never prints the token, but avoid shell debug tracing while supplying credentials.
 
-## Run through GitHub Actions
+## Release by pushing a tag
 
-The source `SecureFile` repository's Actions secret **`SECUREFILE_RELEASE_TOKEN`** supplies the fine-grained token to [`.github/workflows/release.yml`](.github/workflows/release.yml). The workflow maps it to `GH_TOKEN` only on the upload step. Build jobs receive no release token; the workflow's built-in token has only source `contents: read` permission.
+The source `SecureFile` repository's Actions secret **`SECUREFILE_RELEASE_TOKEN`** supplies the fine-grained token to [`.github/workflows/release.yml`](.github/workflows/release.yml). The workflow maps it to `GH_TOKEN` only on the upload/publish step. Build jobs receive no release token; the workflow's built-in token has only source `contents: read` permission.
 
-1. Generate, review and commit `Cargo.lock` as described below, together with the release scripts, workflow, documentation and desired `Cargo.toml` version. Push those commits. The workflow must be present on the repository's default branch to appear as a manually runnable workflow in GitHub.
-2. In **SecureFile → Actions → Create release draft → Run workflow**, select the branch/revision to release and start the run. Every job checks out the same source commit. No release is started automatically on a push or pull request.
-3. The validation job runs the Python tests and creates the source archive. If Cargo.lock is missing, it fails before native jobs start. Native jobs prepare Windows x64/MSVC, macOS ARM64, macOS Intel, Android (four ABIs/AAR), and iOS (device/simulator XCFramework) archives. Java desktop JARs and binding sources are included by the existing release script.
-4. After **all** platform jobs succeed, a single upload job downloads their archives/checksums and calls `scripts/release.py upload`. It creates or resumes the matching draft in `SecureFile-Release`. The run summary links to the destination releases page.
-5. Review and publish the draft there using the final steps below. The workflow does not automatically publish it.
+Push a source tag named **`release-VERSION`**, for example `release-0.1.0`. The version must exactly match `[package].version` in Cargo.toml at that tagged commit. A mismatched or malformed tag fails before native builds. The destination repository keeps the consumer-facing tag **`vVERSION`**: source `release-0.1.0` publishes destination release `v0.1.0`, so existing consumer download URLs stay the same. A version such as `0.2.0-rc.1` becomes a GitHub prerelease.
 
-The workflow installs JDK 17, Gradle 8.9, Android SDK 35/build tools 35.0.0 and NDK 27.3.13750724 where needed, and prepares mobile Rust targets through `scripts/dev.py`. It runs desktop Rust tests during packaging; mobile runtime tests and signed Apple Keychain tests still need their own validation. Runs are serialized so two workflow runs cannot assemble drafts concurrently. GitHub documents the [runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) used for the two macOS architectures.
+After committing the desired code, workflow and lockfile (see the next section):
 
-For a failed upload, use **Re-run failed jobs** to reuse archives from successful build jobs. Rebuilding every archive can change ZIP timestamps/hashes even for the same commit; the upload script refuses to replace differing remote assets. Do not run a second release of an already published version. Artifacts are retained for 14 days; after they expire, prepare a new release version as needed.
+```powershell
+# Start with develop containing the committed release changes.
+git switch develop
+git push origin develop
+# Cargo.toml must contain version = "0.1.0" for this tag.
+git tag -a release-0.1.0 -m "Release SecureFile 0.1.0"
+git push origin release-0.1.0
+```
+
+You do not need to set a local GH_TOKEN to push the source tag; Git uses your ordinary source-repository credentials. GitHub Actions reads SECUREFILE_RELEASE_TOKEN for the destination upload. The workflow must be included in the tagged commit. GitHub documents [tag push filters](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushbranchestagsbranches-ignoretags-ignore).
+
+Every job checks out the tagged source commit. The validation job checks the tag, runs the Python tests and creates the source archive; a missing Cargo.lock fails before native jobs start. Native jobs prepare Windows x64/MSVC, macOS ARM64, macOS Intel, Android (four ABIs/AAR), and iOS (device/simulator XCFramework) archives. Java desktop JARs and binding sources are included by the shared release script.
+
+After **all** platform jobs succeed, one upload job downloads the archives/checksums and calls `scripts/release.py upload --publish`. The script creates/resumes a draft in SecureFile-Release, uploads and verifies the supplied artifacts, then publishes it. An upload failure leaves the draft unpublished. No release runs for ordinary branch pushes or pull requests. Existing published releases are never replaced.
+
+For a manual draft, open **SecureFile → Actions → Release library → Run workflow**, select a branch/revision and start the run. The workflow must exist on the repository's default branch to appear as manually runnable. Manual runs upload a draft for review and publication using the final steps below, even when the selected revision is a tag.
+
+The workflow installs JDK 17, Gradle 8.9, Android SDK 35/build tools 35.0.0 and NDK 27.3.13750724 where needed, and prepares mobile Rust targets through `scripts/dev.py`. It runs desktop Rust tests during packaging; mobile runtime tests and signed Apple Keychain tests still need their own validation. Runs are serialized so two workflow runs cannot assemble releases concurrently. GitHub documents the [runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) used for the two macOS architectures.
+
+For a failed upload, use **Re-run failed jobs** to reuse archives from successful build jobs. Rebuilding every archive can change ZIP timestamps/hashes even for the same commit; the upload script refuses to replace differing remote assets. Do not move/reuse an already pushed release tag to release new changes: tags select a fixed commit. Use a new version/tag for changed code. Artifacts are retained for 14 days; after they expire, prepare a new release version as needed.
+
+## What generating and committing Cargo.lock means
+
+`Cargo.toml` declares which dependency versions are allowed. `Cargo.lock` is generated by Cargo and records the exact versions and package checksums selected, including dependencies of dependencies. Committing it records that selection with the source. All release hosts use it with `--locked`, which fails rather than silently changing the selection. See the [Cargo lockfile guide](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html).
+
+The initial `Cargo.lock` for 0.1.0 has been generated and validated with `cargo metadata --locked`. You can skip generation while that file is present; it still needs to be committed with the release changes.
+
+For a checkout without a lockfile, install Rust/Cargo through [rustup](https://rustup.rs/) if `cargo --version` is unavailable, then open a new terminal and run:
+
+```powershell
+cargo generate-lockfile
+code Cargo.lock
+```
+
+Cargo writes the file; you do not create its contents by hand. Review means inspect the selected dependency names/versions and any changes from the previous lockfile. Before a production release, run the tests and dependency audit described in VALIDATION.md; a lockfile alone is not a security review.
+
+For the initial release, commit the generated lockfile and the tag-release workflow changes, then push:
+
+```powershell
+git add Cargo.lock .github/workflows/release.yml scripts/release.py scripts/tests/test_release.py README.md RELEASING.md VALIDATION.md
+git commit -m "Enable tag-triggered releases and lock Rust dependencies"
+git push origin develop
+```
+
+You only need this initial lockfile creation once. Keep Cargo.lock committed and update it intentionally when dependency or package-version changes require it; you do not need to regenerate it for an unchanged dependency selection on every release. If you tag before these changes are committed, that tag refers to the older code and will not include them.
 
 ## Prepare the source revision
 
@@ -109,7 +149,7 @@ python scripts/release.py upload dist/releases/securefile-0.1.0-x86_64-pc-window
 # python scripts/release.py upload PATH-TO-ZIP --notes PATH-TO-NOTES.md
 ```
 
-The script creates a draft `v0.1.0`, or resumes the matching draft. Invoke it again with the macOS, Android and iOS archives to add platforms before publication. Bundles must share the exact version, source commit and lockfile hash. Upload commands also work from a source checkout with local edits because only the supplied, verified bundles are uploaded.
+By default the script creates a draft `v0.1.0`, or resumes the matching draft. Add `--publish` only when all desired platform ZIPs are supplied together to publish automatically after their uploads finish. Invoke it again with the macOS, Android and iOS archives to add platforms before publication. Bundles must share the exact version, source commit and lockfile hash. Upload commands also work from a source checkout with local edits because only the supplied, verified bundles are uploaded.
 
 Retries compare existing remote assets byte for byte and skip identical files. A differing asset or a published release causes failure; the script never overwrites/deletes a remote asset. Following a partial upload, rerun the same command. If a failed GitHub upload leaves a zero-byte/starter asset, remove that failed asset in the draft's GitHub UI and retry. An existing draft without the script's source marker is rejected. Coordinate uploads to avoid concurrent creation of the same draft.
 

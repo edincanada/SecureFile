@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: Create release draft
+name: Release library
 
 on:
+  push:
+    tags:
+      - 'release-*'
   workflow_dispatch:
 
 permissions:
@@ -38,6 +41,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Require the release tag to match Cargo.toml
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          SOURCE_TAG: ${{ github.ref_name }}
+        run: python scripts/release.py check-tag "$SOURCE_TAG"
       - name: Test developer and release scripts
         run: python -m unittest discover -s scripts/tests -v
       - name: Prepare committed source archive (requires Cargo.lock)
@@ -113,7 +122,7 @@ jobs:
           retention-days: 14
 
   upload:
-    name: Assemble draft in SecureFile-Release
+    name: Upload to SecureFile-Release
     needs: [validate, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -130,17 +139,28 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist/releases
-      - name: Upload verified archives and checksums to the release draft
+      - name: Upload archives and publish tag-triggered releases
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.SECUREFILE_RELEASE_TOKEN }}
+          RELEASE_EVENT: ${{ github.event_name }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::Add SECUREFILE_RELEASE_TOKEN to this source repository's Actions secrets."
             exit 1
           fi
-          python scripts/release.py upload dist/releases/*.zip
-      - name: Add release review link to the run summary
+          if [ "$RELEASE_EVENT" = 'push' ]; then
+            python scripts/release.py upload --publish dist/releases/*.zip
+          else
+            python scripts/release.py upload dist/releases/*.zip
+          fi
+      - name: Add release link to the run summary
         shell: bash
+        env:
+          RELEASE_EVENT: ${{ github.event_name }}
         run: |
-          echo 'Draft uploaded to [SecureFile-Release](https://github.com/edincanada/SecureFile-Release/releases). Review the assets and publish the draft there.' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RELEASE_EVENT" = 'push' ]; then
+            echo 'Release published in [SecureFile-Release](https://github.com/edincanada/SecureFile-Release/releases).' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Draft uploaded to [SecureFile-Release](https://github.com/edincanada/SecureFile-Release/releases). Review and publish it there.' >> "$GITHUB_STEP_SUMMARY"
+          fi

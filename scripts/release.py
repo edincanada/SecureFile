@@ -55,6 +55,14 @@ def package_version(root):
     return match[1]
 
 
+def check_tag(args):
+    version = package_version(ROOT)
+    expected = "release-" + version
+    if args.tag != expected:
+        raise RuntimeError(f"Source tag must be {expected} to match Cargo.toml; received {args.tag!r}.")
+    print(f"Source tag {args.tag} matches Cargo.toml; destination release will be v{version}.")
+
+
 def copy_file(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
@@ -227,12 +235,20 @@ def upload(args):
                         raise RuntimeError(f"Remote asset differs: {asset.name}. Use a new version; assets are never overwritten.")
             else:
                 gh("release", "upload", tag, asset, "--repo", REPOSITORY)
-    print(f"Draft ready: https://github.com/{REPOSITORY}/releases (tag {tag}). Review assets and publish on GitHub.")
+    if args.publish:
+        # Keep the release private as a draft until every asset/checksum upload succeeds.
+        gh("release", "edit", tag, "--repo", REPOSITORY, "--draft=false")
+        print(f"Published: https://github.com/{REPOSITORY}/releases/tag/{tag}")
+    else:
+        print(f"Draft ready: https://github.com/{REPOSITORY}/releases (tag {tag}). Review assets and publish on GitHub.")
 
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
+    validate = commands.add_parser("check-tag", help="Require release-VERSION to match Cargo.toml")
+    validate.add_argument("tag", help="Source repository tag, for example release-0.1.0")
+    validate.set_defaults(action=check_tag)
     build = commands.add_parser("prepare", help="Build from committed source and create a local archive/checksum")
     build.add_argument("--platform", choices=("host", "windows", "macos", "android", "ios", "source"), default="host")
     build.add_argument("--output", default=str(ROOT / "dist/releases"))
@@ -240,6 +256,7 @@ def parser():
     publish = commands.add_parser("upload", help="Create/resume a draft in the fixed release repository")
     publish.add_argument("assets", nargs="+", help="Prepared .zip files; adjacent .zip.sha256 files are required")
     publish.add_argument("--notes", help="UTF-8 Markdown notes (used when creating the draft)")
+    publish.add_argument("--publish", action="store_true", help="Publish the draft only after all supplied assets upload successfully")
     publish.set_defaults(action=upload)
     return result
 

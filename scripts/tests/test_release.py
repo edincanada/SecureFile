@@ -65,6 +65,16 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(self.invoke("upload", str(first), str(second)), 1)
                 gh.assert_not_called()
 
+    def test_source_tag_must_match_the_package_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for version in ("0.1.0", "0.2.0-rc.1"):
+                (root / "Cargo.toml").write_text(f'[package]\nversion = "{version}"\n')
+                with patch.object(release, "ROOT", root):
+                    self.assertEqual(self.invoke("check-tag", "release-" + version), 0)
+                    for wrong in ("release-9.9.9", "v" + version, "release-" + version + "-extra"):
+                        self.assertEqual(self.invoke("check-tag", wrong), 1)
+
     def test_failed_build_does_not_create_archive(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -130,6 +140,37 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(len(uploads), 2)
             self.assertTrue(str(uploads[1][3]).endswith(".zip.sha256"))
             self.assertFalse(any("--clobber" in call for call in calls))
+            self.assertFalse(any(call[:2] == ("release", "edit") for call in calls))
+
+    def test_publish_happens_only_after_all_archives_and_checksums_upload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.bundle(root)
+            ios = self.bundle(root, target="ios")
+            responses = [json.dumps({"default_branch": "main"}), "{}", "[]", None,
+                         None, None, None, None, None]
+            with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses) as gh:
+                self.assertEqual(self.invoke("upload", "--publish", str(source), str(ios)), 0)
+            calls = [call.args for call in gh.call_args_list]
+            self.assertEqual(sum(call[:2] == ("release", "upload") for call in calls), 4)
+            self.assertEqual(calls[-1], ("release", "edit", "v0.1.0", "--repo", release.REPOSITORY, "--draft=false"))
+
+    def test_upload_failure_leaves_draft_unpublished(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = self.bundle(Path(temporary))
+            responses = [json.dumps({"default_branch": "main"}), "{}", "[]", None, None,
+                         subprocess.CalledProcessError(7, ["gh", "release", "upload"])]
+            with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses) as gh:
+                self.assertEqual(self.invoke("upload", "--publish", str(archive)), 7)
+            self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.call_args_list))
+
+    def test_publish_failure_returns_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = self.bundle(Path(temporary))
+            responses = [json.dumps({"default_branch": "main"}), "{}", "[]", None, None, None,
+                         subprocess.CalledProcessError(8, ["gh", "release", "edit"])]
+            with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses):
+                self.assertEqual(self.invoke("upload", "--publish", str(archive)), 8)
 
     def test_published_or_mismatched_draft_is_never_modified(self):
         with tempfile.TemporaryDirectory() as temporary:

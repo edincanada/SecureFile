@@ -44,3 +44,17 @@ Suggested release gates: resolve and lock dependencies; cargo fmt/check/test/bui
 
 - Added `.github/workflows/release.yml` (**Create release draft**) with manual dispatch, source validation, Windows x64/macOS ARM64/macOS Intel/Android/iOS packaging through the shared scripts, artifact collection and one draft upload step using `SECUREFILE_RELEASE_TOKEN` as `GH_TOKEN`. All jobs use the dispatched commit; uploads wait for every build to succeed. The release token is scoped to the upload step.
 - Locally checked workflow YAML, job dependencies, platform coverage, script arguments, shell syntax and secret placement. The existing 26 Python tests pass. The workflow has not been pushed or run here; neither the repository secret nor real native builds/uploads have been verified. Cargo.lock is still absent from this checkout and must be generated, reviewed and committed before the first release run.
+
+
+## Tag-triggered publication (Windows checkout, 2026-12-06)
+
+- The release workflow now accepts source `release-*` tag pushes, validates the tag against Cargo.toml, builds all platforms from that tagged commit, then publishes destination `vVERSION` after all ZIP/checksum uploads succeed. Manual dispatch still creates a draft. The workflow is now named **Release library**.
+- All 30 Python tests pass, including matching/mismatched stable and prerelease tags, publication ordering, keeping a draft unpublished after an upload failure, and reporting publication failures. Workflow YAML, trigger/dependency/secret configuration, script arguments and Bash syntax are checked locally. Native builds, live GitHub events/uploads/publication and token access remain unverified.
+- Cargo/rustc remain unavailable locally, so Cargo.lock has not been generated. RELEASING.md explains its purpose and gives the exact initial generation/commit/push and subsequent release-tag commands.
+
+
+## Dependency lockfile generation (Windows checkout, 2026-12-06)
+
+- Generated Cargo.lock with Cargo from a temporary, isolated Rust 1.100.1 toolchain. CARGO_HOME and RUSTUP_HOME were scoped to a temporary directory; the user's persistent PATH and normal Rust installation were not changed. Earlier notes about the absent lockfile/toolchain describe the state before this step.
+- `cargo metadata --locked --format-version 1` successfully resolved the committed-manifest dependency selection: 64 packages including securefile (63 dependency packages). All dependencies that declare a Rust minimum declare a version no greater than the crate's Rust 1.85 minimum. This is a manifest/MSRV check, not an actual build with Rust 1.85 or a vulnerability audit.
+- Cargo.lock is present but not committed. No native build/test or release publication was performed as part of lockfile generation.
