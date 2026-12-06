@@ -63,13 +63,35 @@ You do not need to set a local GH_TOKEN to push the source tag; Git uses your or
 
 Every job checks out the tagged source commit. The validation job checks the tag, runs the Python tests and creates the source archive; a missing Cargo.lock fails before native jobs start. The release workflow then calls the same `ci.yml` used for develop through `workflow_call`: Linux/macOS/Windows Python tests, Rust tests/coverage and desktop builds, plus Android native and iOS XCFramework builds. All those jobs must pass before release packaging starts. The release path is a superset of develop CI because it reuses the entire CI definition and adds packaging/publication. No release secret is passed to the reusable CI. Release packaging jobs prepare Windows x64/MSVC, macOS ARM64, macOS Intel, Android (four ABIs/AAR), and iOS (device/simulator XCFramework) archives. Java desktop JARs and binding sources are included by the shared release script.
 
-After **full CI and all release packaging jobs** succeed, one upload job downloads the archives/checksums and calls `scripts/release.py upload --publish`. The script creates/resumes a draft in SecureFile-Release, uploads and verifies the supplied artifacts, then publishes it. An upload failure leaves the draft unpublished. No release runs for ordinary branch pushes or pull requests. Existing published releases are never replaced.
+After **full CI and all release packaging jobs** succeed, one upload job downloads the archives/checksums and calls `scripts/release.py upload --publish --replace`. The script creates a new release or replaces an existing mutable release of that version in SecureFile-Release. It verifies all supplied bundles before mutation, moves an existing release to draft, replaces its assets/checksums and source metadata, then publishes it. An upload failure leaves the draft unpublished. No release runs for ordinary branch pushes or pull requests.
 
-For a manual draft, open **SecureFile → Actions → Release library → Run workflow**, select a branch/revision and start the run. The workflow must exist on the repository's default branch to appear as manually runnable. Manual runs upload a draft for review and publication using the final steps below, even when the selected revision is a tag.
+For a manual draft, open **SecureFile → Actions → Release library → Run workflow**, select a branch/revision and start the run. The workflow must exist on the repository's default branch to appear as manually runnable. Manual runs upload a draft for review and publication using the final steps below, even when the selected revision is a tag. Check **Replace existing release** to replace an existing version with a draft; the option defaults to false.
 
 The workflow installs JDK 17, Gradle 8.9, Android SDK 35/build tools 35.0.0 and NDK 27.3.13750724 where needed, and prepares mobile Rust targets through `scripts/dev.py`. It runs desktop Rust tests during packaging; mobile runtime tests and signed Apple Keychain tests still need their own validation. Runs are serialized so two workflow runs cannot assemble releases concurrently. GitHub documents the [runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) used for the two macOS architectures.
 
-For a failed upload, use **Re-run failed jobs** to reuse archives from successful build jobs. Rebuilding every archive can change ZIP timestamps/hashes even for the same commit; the upload script refuses to replace differing remote assets. Do not move/reuse an already pushed release tag to release new changes: tags select a fixed commit. Use a new version/tag for changed code. Artifacts are retained for 14 days; after they expire, prepare a new release version as needed.
+For a failed upload, use **Re-run failed jobs** to reuse archives from successful build jobs. Tag runs use replacement mode, so they can resume a partially replaced draft. Artifacts are retained for 14 days. A re-run builds the commit from the original workflow run; moving the tag and pushing it creates a new run for the newly tagged commit.
+
+## Replace a previously published version
+
+After committing/pushing the desired code and these workflow changes, move the source release tag to that commit and push that specific tag with force:
+
+```powershell
+git switch develop
+git push origin develop
+# Cargo.toml must still contain version = "0.1.0".
+git tag -f -a release-0.1.0 -m "Rebuild SecureFile 0.1.0"
+git push --force origin refs/tags/release-0.1.0
+```
+
+This triggers full CI, release packaging, then replacement/publication of destination `v0.1.0`. The source repository's tag rules must allow updating that tag. Updating the tag locally alone does not start a workflow. The commit selected by the tag must contain the replacement-capable workflow and scripts.
+
+Replacement keeps the destination release/tag name and asset filenames. The release is temporarily a draft, so public downloads are unavailable while assets are replaced. Asset replacement uses GitHub CLI's `--clobber`, which deletes each old asset before uploading its replacement. If upload fails, the previous public set is not automatically restored; retry the replacement to finish, then publish. Release notes are regenerated with the new source commit/lockfile marker; supply `--notes` for additional custom notes when running the script locally.
+
+The script requires new bundles covering **every existing asset** before changing the release. Supply all platform ZIPs and their adjacent checksums together. This prevents leaving old platform assets under new source metadata. It checks GitHub's immutable flag before any mutation: [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) cannot be replaced, even with this option. Use a new version for an immutable release.
+
+Consumers keep the same versioned URLs, but ZIP hashes change. Consumers who pin a previous SHA-256 must update that pin; previously cached/downloaded binaries do not update themselves. Prefer new version numbers when consumers need stable historical artifacts, and use replacement when intentionally rebuilding the same version.
+
+For local replacement, after preparing/copying the complete bundle set, run `python scripts/release.py upload --replace --publish ZIP1 ZIP2 ...`. Omit `--publish` to leave the replacement as a draft. Local uploads without `--replace` retain the original no-overwrite behavior.
 
 ## What generating and committing Cargo.lock means
 
@@ -151,7 +173,7 @@ python scripts/release.py upload dist/releases/securefile-0.1.0-x86_64-pc-window
 
 By default the script creates a draft `v0.1.0`, or resumes the matching draft. Add `--publish` only when all desired platform ZIPs are supplied together to publish automatically after their uploads finish. Invoke it again with the macOS, Android and iOS archives to add platforms before publication. Bundles must share the exact version, source commit and lockfile hash. Upload commands also work from a source checkout with local edits because only the supplied, verified bundles are uploaded.
 
-Retries compare existing remote assets byte for byte and skip identical files. A differing asset or a published release causes failure; the script never overwrites/deletes a remote asset. Following a partial upload, rerun the same command. If a failed GitHub upload leaves a zero-byte/starter asset, remove that failed asset in the draft's GitHub UI and retry. An existing draft without the script's source marker is rejected. Coordinate uploads to avoid concurrent creation of the same draft.
+Without `--replace`, retries compare existing remote assets byte for byte and skip identical files; a differing asset, published release or mismatched source marker causes failure. With `--replace`, an existing mutable release is moved to draft and all supplied ZIP/checksum assets are overwritten; every previous asset must be covered by the supplied bundle set. After a partial upload, rerun the same command. Coordinate local uploads to avoid concurrent mutation of the same release; workflow runs are already serialized.
 
 Open [the release repository's releases](https://github.com/edincanada/SecureFile-Release/releases), edit the draft, review the platform set, notes and checksums, then click **Publish release**. Alternatively, after review:
 
@@ -159,4 +181,4 @@ Open [the release repository's releases](https://github.com/edincanada/SecureFil
 gh release edit v0.1.0 --repo edincanada/SecureFile-Release --draft=false
 ```
 
-Keep release assets stable after publication. Use a new version for corrections. Consumers can follow [CONSUMING.md](CONSUMING.md) to pin a version and wire their selected binding into their app.
+Publishing a draft makes its current asset set public. Same-version replacements follow the process above. Consumers can follow [CONSUMING.md](CONSUMING.md) to pin a version and wire their selected binding into their app.

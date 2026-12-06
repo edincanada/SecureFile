@@ -192,6 +192,32 @@ def gh(*args, capture=False):
     return command("gh", *args, capture=capture, env=env)
 
 
+def release_notes(metadata, notes_path):
+    body = (f"SecureFile {metadata['version']}\n\nSource commit: `{metadata['source_commit']}`\n\n"
+            "Download a target archive and its .sha256 checksum. Each bundle includes a file manifest.\n"
+            "See CONSUMING.md inside the archive for setup. Mobile runtime validation is separate from building.\n\n"
+            + release_marker(metadata))
+    if notes_path:
+        body += "\n\n" + Path(notes_path).read_text(encoding="utf-8")
+    return body
+
+
+def replace_release(tag, current, paths, body, version):
+    if current.get("isImmutable"):
+        raise RuntimeError("GitHub marks this release immutable; use a new version instead.")
+    supplied = {asset.name for path in paths for asset in (path, Path(str(path) + ".sha256"))}
+    missing = {asset["name"] for asset in current["assets"]} - supplied
+    if missing:
+        raise RuntimeError("Replacement requires bundles covering every existing asset. Missing: " + ", ".join(sorted(missing)))
+    with tempfile.TemporaryDirectory(prefix="securefile-notes-") as temporary:
+        notes = Path(temporary) / "notes.md"
+        notes.write_text(body, encoding="utf-8")
+        # Hide the release while assets are replaced so consumers cannot download a mixed set.
+        gh("release", "edit", tag, "--repo", REPOSITORY, "--draft=true",
+           "--title", f"SecureFile {version}", "--notes-file", notes,
+           "--prerelease=" + str("-" in version).lower())
+
+
 def upload(args):
     paths = [Path(item).resolve() for item in args.assets]
     manifests = [inspect_bundle(path) for path in paths]
@@ -201,6 +227,7 @@ def upload(args):
         raise RuntimeError("All bundles must have the same version, source commit and Cargo.lock.")
     if len({path.name for path in paths}) != len(paths):
         raise RuntimeError("Duplicate asset names were supplied.")
+    body = release_notes(metadata, args.notes)
     dev.require_tools("gh")
     tag = "v" + metadata["version"]
     # Preflight also diagnoses an inaccessible or completely empty destination repo.
@@ -209,15 +236,12 @@ def upload(args):
     releases = json.loads(gh("release", "list", "--repo", REPOSITORY, "--limit", "1000", "--json", "tagName", capture=True))
     exists = any(item["tagName"] == tag for item in releases)
     if exists:
-        release = json.loads(gh("release", "view", tag, "--repo", REPOSITORY, "--json", "isDraft,body,assets", capture=True))
-        if not release["isDraft"] or marker not in release["body"]:
+        release = json.loads(gh("release", "view", tag, "--repo", REPOSITORY, "--json", "isDraft,isImmutable,body,assets", capture=True))
+        if args.replace:
+            replace_release(tag, release, paths, body, metadata["version"])
+        elif not release["isDraft"] or marker not in release["body"]:
             raise RuntimeError("Existing release is published or belongs to different source/lock metadata.")
     else:
-        body = (f"SecureFile {metadata['version']}\n\nSource commit: `{metadata['source_commit']}`\n\n"
-                "Download a target archive and its .sha256 checksum. Each bundle includes a file manifest.\n"
-                "See CONSUMING.md inside the archive for setup. Mobile runtime validation is separate from building.\n\n" + marker)
-        if args.notes:
-            body += "\n\n" + Path(args.notes).read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="securefile-notes-") as temporary:
             notes = Path(temporary) / "notes.md"
             notes.write_text(body, encoding="utf-8")
@@ -228,7 +252,9 @@ def upload(args):
     existing = {item["name"] for item in release["assets"]}
     for path in paths:
         for asset in (path, Path(str(path) + ".sha256")):
-            if asset.name in existing:
+            if args.replace:
+                gh("release", "upload", tag, asset, "--repo", REPOSITORY, "--clobber")
+            elif asset.name in existing:
                 with tempfile.TemporaryDirectory(prefix="securefile-asset-") as temporary:
                     gh("release", "download", tag, "--repo", REPOSITORY, "--pattern", asset.name, "--dir", temporary)
                     if digest(Path(temporary) / asset.name) != digest(asset):
@@ -257,6 +283,7 @@ def parser():
     publish.add_argument("assets", nargs="+", help="Prepared .zip files; adjacent .zip.sha256 files are required")
     publish.add_argument("--notes", help="UTF-8 Markdown notes (used when creating the draft)")
     publish.add_argument("--publish", action="store_true", help="Publish the draft only after all supplied assets upload successfully")
+    publish.add_argument("--replace", action="store_true", help="Replace an existing mutable release; requires bundles covering all existing assets")
     publish.set_defaults(action=upload)
     return result
 

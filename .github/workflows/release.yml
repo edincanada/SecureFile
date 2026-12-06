@@ -19,6 +19,11 @@ on:
     tags:
       - 'release-*'
   workflow_dispatch:
+    inputs:
+      replace_existing:
+        description: 'Replace an existing release of this version (leave a draft for review)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -149,13 +154,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SECUREFILE_RELEASE_TOKEN }}
           RELEASE_EVENT: ${{ github.event_name }}
+          REPLACE_EXISTING: ${{ inputs.replace_existing }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::Add SECUREFILE_RELEASE_TOKEN to this source repository's Actions secrets."
             exit 1
           fi
           if [ "$RELEASE_EVENT" = 'push' ]; then
-            python scripts/release.py upload --publish dist/releases/*.zip
+            python scripts/release.py upload --publish --replace dist/releases/*.zip
+          elif [ "$REPLACE_EXISTING" = 'true' ]; then
+            python scripts/release.py upload --replace dist/releases/*.zip
           else
             python scripts/release.py upload dist/releases/*.zip
           fi

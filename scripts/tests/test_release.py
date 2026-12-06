@@ -182,6 +182,105 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(self.invoke("upload", str(archive)), 1)
                 self.assertEqual(gh.call_count, 4)
 
+    def test_replace_redrafts_existing_release_and_publishes_after_all_assets(self):
+        for draft in (False, True):
+            with self.subTest(draft=draft), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = self.bundle(root, commit="c" * 40)
+                ios = self.bundle(root, target="ios", commit="c" * 40)
+                assets = [{"name": asset.name} for path in (source, ios)
+                          for asset in (path, Path(str(path) + ".sha256"))]
+                current = dict(isDraft=draft, isImmutable=False, body="old notes", assets=assets)
+                responses = [json.dumps({"default_branch": "main"}), "{}", '[{"tagName":"v0.1.0"}]',
+                             json.dumps(current)]
+                new_notes = []
+                def github(*args, capture=False):
+                    if responses:
+                        return responses.pop(0)
+                    if "--notes-file" in args:
+                        new_notes.append(Path(args[args.index("--notes-file") + 1]).read_text(encoding="utf-8"))
+                with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=github) as gh:
+                    self.assertEqual(self.invoke("upload", "--replace", "--publish", str(source), str(ios)), 0)
+                calls = [call.args for call in gh.call_args_list]
+                self.assertIn("--draft=true", calls[4])
+                self.assertIn("--prerelease=false", calls[4])
+                self.assertIn("c" * 40, new_notes[0])
+                self.assertIn(release.release_marker(release.inspect_bundle(source)), new_notes[0])
+                self.assertEqual(len(calls[5:-1]), 4)
+                for call in calls[5:-1]:
+                    self.assertEqual(call[:2], ("release", "upload"))
+                    self.assertIn("--clobber", call)
+                self.assertEqual(calls[-1], ("release", "edit", "v0.1.0", "--repo", release.REPOSITORY, "--draft=false"))
+
+    def test_replace_also_creates_a_first_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = self.bundle(Path(temporary))
+            responses = [json.dumps({"default_branch": "main"}), "{}", "[]", None, None, None, None]
+            with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses) as gh:
+                self.assertEqual(self.invoke("upload", "--replace", "--publish", str(archive)), 0)
+            calls = [call.args for call in gh.call_args_list]
+            self.assertEqual(calls[3][:2], ("release", "create"))
+            self.assertIn("--draft", calls[3])
+            self.assertIn("--clobber", calls[4])
+            self.assertIn("--clobber", calls[5])
+            self.assertIn("--draft=false", calls[6])
+
+    def test_replace_rejects_immutable_or_incomplete_replacement_before_mutating(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = self.bundle(Path(temporary))
+            for current in (
+                dict(isDraft=False, isImmutable=True, body="old", assets=[]),
+                dict(isDraft=False, isImmutable=False, body="old", assets=[{"name": "missing-platform.zip"}]),
+            ):
+                responses = [json.dumps({"default_branch": "main"}), "{}", '[{"tagName":"v0.1.0"}]',
+                             json.dumps(current)]
+                with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses) as gh:
+                    self.assertEqual(self.invoke("upload", "--replace", "--publish", str(archive)), 1)
+                self.assertEqual(gh.call_count, 4)
+
+    def test_replace_failure_during_asset_upload_does_not_publish(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = self.bundle(Path(temporary))
+            current = dict(isDraft=False, isImmutable=False, body="old", assets=[{"name": archive.name}])
+            responses = [json.dumps({"default_branch": "main"}), "{}", '[{"tagName":"v0.1.0"}]',
+                         json.dumps(current), None, None,
+                         subprocess.CalledProcessError(7, ["gh", "release", "upload"])]
+            with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses) as gh:
+                self.assertEqual(self.invoke("upload", "--replace", "--publish", str(archive)), 7)
+            self.assertIn("--draft=true", gh.call_args_list[4].args)
+            self.assertFalse(any("--draft=false" in call.args for call in gh.call_args_list))
+
+    def test_replace_failure_to_redraft_never_changes_assets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = self.bundle(Path(temporary))
+            current = dict(isDraft=False, isImmutable=False, body="old", assets=[])
+            responses = [json.dumps({"default_branch": "main"}), "{}", '[{"tagName":"v0.1.0"}]',
+                         json.dumps(current), subprocess.CalledProcessError(9, ["gh", "release", "edit"])]
+            with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses) as gh:
+                self.assertEqual(self.invoke("upload", "--replace", "--publish", str(archive)), 9)
+            self.assertFalse(any(call.args[:2] == ("release", "upload") for call in gh.call_args_list))
+
+    def test_replace_verifies_every_local_bundle_before_network(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.bundle(root)
+            ios = self.bundle(root, target="ios")
+            ios.write_bytes(ios.read_bytes() + b"corruption")
+            with patch.object(release, "gh") as gh:
+                self.assertEqual(self.invoke("upload", "--replace", "--publish", str(source), str(ios)), 1)
+                gh.assert_not_called()
+
+    def test_replace_without_publish_leaves_a_draft(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = self.bundle(Path(temporary))
+            current = dict(isDraft=False, isImmutable=False, body="old", assets=[])
+            responses = [json.dumps({"default_branch": "main"}), "{}", '[{"tagName":"v0.1.0"}]',
+                         json.dumps(current), None, None, None]
+            with patch.object(release.dev, "require_tools"), patch.object(release, "gh", side_effect=responses) as gh:
+                self.assertEqual(self.invoke("upload", "--replace", str(archive)), 0)
+            self.assertIn("--draft=true", gh.call_args_list[4].args)
+            self.assertFalse(any("--draft=false" in call.args for call in gh.call_args_list))
+
     def test_resume_compares_existing_assets_and_never_clobbers(self):
         with tempfile.TemporaryDirectory() as temporary:
             archive = self.bundle(Path(temporary))
