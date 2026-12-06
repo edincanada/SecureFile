@@ -95,13 +95,14 @@ def setup(args):
     print("Rust tools prepared. Platform SDK/compiler prerequisites are listed in README.md.")
 
 
-def build_android(package=False):
+def build_android(package=False, locked=False):
     require_tools("cargo", "cargo-ndk")
     if package:
         require_tools("gradle")
     targets = [part for abi in ANDROID_ABIS for part in ("-t", abi)]
     run("cargo", "ndk", "--platform", "23", *targets,
-        "-o", ANDROID / "src" / "main" / "jniLibs", "build", "--release")
+        "-o", ANDROID / "src" / "main" / "jniLibs", "build", "--release",
+        *(("--locked",) if locked else ()))
     if package:
         run("gradle", "assembleRelease", cwd=ANDROID)
         print(f"AAR output: {ANDROID / 'build' / 'outputs' / 'aar'}")
@@ -112,10 +113,10 @@ def build(args):
     if args.package and selected != "android":
         raise RuntimeError("--package is only available for Android AAR builds.")
     if selected == "android":
-        build_android(args.package)
+        build_android(args.package, args.locked)
     elif selected == "ios":
         require_tools("cargo", "bash", "lipo", "xcodebuild")
-        run("bash", ROOT / "scripts" / "build-ios.sh")
+        run("bash", ROOT / "scripts" / "build-ios.sh", *(("--locked",) if args.locked else ()))
     else:
         require_tools("cargo")
         env = os.environ.copy()
@@ -123,7 +124,8 @@ def build(args):
             env.setdefault("MACOSX_DEPLOYMENT_TARGET", "11.0")
         if selected == "linux":
             print("Linux builds are for format testing; no production keystore backend is provided.")
-        run("cargo", "build", "--release", "--features", "jvm", env=env)
+        run("cargo", "build", "--release", "--features", "jvm",
+            *(("--locked",) if args.locked else ()), env=env)
 
 
 def test(args):
@@ -170,6 +172,7 @@ def parser():
     compile_command = commands.add_parser("build", help="Build release libraries for the selected platform")
     compile_command.add_argument("--platform", choices=PLATFORMS, default="host")
     compile_command.add_argument("--package", action="store_true", help="Also assemble the Android AAR")
+    compile_command.add_argument("--locked", action="store_true", help="Require the existing Cargo.lock without updates")
     compile_command.set_defaults(action=build)
     tests = commands.add_parser("test", help="Run host Rust unit and integration tests")
     tests.add_argument("--unit", action="store_true", help="Run only library unit tests")

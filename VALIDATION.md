@@ -32,3 +32,15 @@ Suggested release gates: resolve and lock dependencies; cargo fmt/check/test/bui
 - Added Python build, setup, host test, Android device test and host coverage commands in `scripts/dev.py`; VS Code tasks and GitHub Actions call these commands. iOS packaging continues through `scripts/build-ios.sh`.
 - The developer-script tests pass using Python 3.14 on Windows. They check command orchestration with mocked native tools, coverage reports/CI summary handling, incompatible hosts, missing prerequisites and failure propagation. The subprocess wrapper is also exercised with real Python child processes from another working directory.
 - These checks do not build Rust or validate encryption, platform SDKs, packaging or device execution. Cargo/rustc are unavailable in this checkout's execution environment; the updated GitHub workflow has not been run here.
+
+## Release tooling (Windows checkout, 2026-12-06)
+
+- Added `scripts/release.py`, release-maintainer instructions in `RELEASING.md`, and pinned-release/binding integration examples in `CONSUMING.md`. Native builds use the existing developer tooling with a new `--locked` option. Desktop preparation also runs locked host Rust tests and compiles the Java JAR; Android preparation verifies all four ABI libraries in the AAR.
+- All 26 Python developer/release tests pass. Release checks exercise real Git snapshot/source-archive preparation in temporary repositories, rejection of uncommitted files and missing lockfiles, ZIP/file-manifest checksums and corruption, mixed-source rejection, locked build arguments, build-failure handling, credential removal from build environments, draft-only upload orchestration and retry behavior. GitHub operations and native build commands are mocked.
+- Native release builds, JAR/AAR/XCFramework production, real token permissions, GitHub uploads/publication and consumer application/device integration have not been verified here. Cargo/rustc, JDK tools and GitHub CLI are unavailable in this environment. No release was uploaded or published, and no Cargo.lock was generated. Generate/review/commit the lockfile and source changes on a host with Rust before preparing the first release.
+
+
+## Release Actions workflow (Windows checkout, 2026-12-06)
+
+- Added `.github/workflows/release.yml` (**Create release draft**) with manual dispatch, source validation, Windows x64/macOS ARM64/macOS Intel/Android/iOS packaging through the shared scripts, artifact collection and one draft upload step using `SECUREFILE_RELEASE_TOKEN` as `GH_TOKEN`. All jobs use the dispatched commit; uploads wait for every build to succeed. The release token is scoped to the upload step.
+- Locally checked workflow YAML, job dependencies, platform coverage, script arguments, shell syntax and secret placement. The existing 26 Python tests pass. The workflow has not been pushed or run here; neither the repository secret nor real native builds/uploads have been verified. Cargo.lock is still absent from this checkout and must be generated, reviewed and committed before the first release run.

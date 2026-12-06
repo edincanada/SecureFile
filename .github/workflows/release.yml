@@ -1,0 +1,146 @@
+# Copyright 2026 Ed Arvelaez
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Create release draft
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize release assembly, including runs launched from different branches.
+concurrency:
+  group: securefile-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate source and prepare source archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test developer and release scripts
+        run: python -m unittest discover -s scripts/tests -v
+      - name: Prepare committed source archive (requires Cargo.lock)
+        run: python scripts/release.py prepare --platform source
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-source
+          path: dist/releases/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build:
+    name: Prepare ${{ matrix.name }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            platform: windows
+          - name: macos-arm64
+            os: macos-15
+            platform: macos
+          - name: macos-x64
+            os: macos-15-intel
+            platform: macos
+          - name: ios
+            os: macos-15
+            platform: ios
+          - name: android
+            os: ubuntu-24.04
+            platform: android
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v5
+        if: matrix.platform != 'ios'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle for the Android AAR
+        if: matrix.platform == 'android'
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - name: Install Android SDK and NDK packages
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Prepare mobile Rust targets
+        if: matrix.platform == 'android' || matrix.platform == 'ios'
+        run: python scripts/dev.py setup --platform ${{ matrix.platform }}
+      - name: Build and package the platform release
+        run: python scripts/release.py prepare --platform ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/releases/*
+          if-no-files-found: error
+          retention-days: 14
+
+  upload:
+    name: Assemble draft in SecureFile-Release
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist/releases
+      - name: Upload verified archives and checksums to the release draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SECUREFILE_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Add SECUREFILE_RELEASE_TOKEN to this source repository's Actions secrets."
+            exit 1
+          fi
+          python scripts/release.py upload dist/releases/*.zip
+      - name: Add release review link to the run summary
+        shell: bash
+        run: |
+          echo 'Draft uploaded to [SecureFile-Release](https://github.com/edincanada/SecureFile-Release/releases). Review the assets and publish the draft there.' >> "$GITHUB_STEP_SUMMARY"

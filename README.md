@@ -113,6 +113,12 @@ Include `bindings/csharp/SecureFile.cs` or reference its desktop project. Place 
 
 Windows DPAPI is user-scoped, NOT app-scoped or guaranteed TPM-backed. Other code running as the same Windows user may be able to decrypt if it has the file and namespace/path. Apple Keychain stores a retrievable symmetric key; it is not a non-exportable Secure Enclave key. Android wrapping key is non-exportable via ordinary keystore APIs but may be software-backed on some devices. No hardware-only mode is offered. All OS calls fail closed, without a disk/software fallback. Linux supports unit testing of the format with an explicitly test-only provider, not production encryption. Android/iOS apps must keep files inside their application sandbox.
 
+## Releases and consumer setup
+
+Use [`scripts/release.py`](scripts/release.py) to prepare versioned native/binding archives and upload them to a draft release in [edincanada/SecureFile-Release](https://github.com/edincanada/SecureFile-Release). See [RELEASING.md](RELEASING.md) for fine-grained token permissions, secure token setup, platform builds and publication. Release preparation requires a clean committed source revision and a reviewed, committed `Cargo.lock`. The manually triggered **Create release draft** Actions workflow builds the platform archives and uses the source repository secret `SECUREFILE_RELEASE_TOKEN` for the upload step.
+
+Consumers should follow [CONSUMING.md](CONSUMING.md) to pin/download a version, verify checksums, and configure Rust, C/C++, C#, Java, Kotlin/JVM or Kotlin/Native. Archives include native payloads and binding sources; GitHub Releases is not a NuGet/Maven feed. Platform availability depends on the assets actually published for each version.
+
 ## Build from source
 
 Use current stable Rust, Cargo and target SDK/toolchains; the edition is 2021. Direct dependency versions in Cargo.toml specify compatible releases, not a locked dependency graph. Generate `Cargo.lock` and review/audit it before release. No binary or generated lockfile is included because Cargo was not available here.
