@@ -95,7 +95,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(list((root / "output").glob("*.zip")), [])
 
     def init_repo(self, root):
-        for args in (("init", "-q"), ("add", "."),
+        for args in (("init", "-q"), ("config", "core.autocrlf", "false"), ("add", "."),
                      ("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "-qm", "fixture")):
             subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
@@ -135,7 +135,7 @@ class ReleaseTests(unittest.TestCase):
             root = Path(temporary) / "repo"
             root.mkdir()
             lock = b'version = 4\n\n# reviewed dependency graph\n'
-            (root / "Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+            (root / "Cargo.toml").write_bytes(b'[package]\nversion = "0.1.0"\n')
             (root / "Cargo.lock").write_bytes(lock)
             for name in ("include", "bindings"):
                 (root / name).mkdir()
@@ -146,12 +146,21 @@ class ReleaseTests(unittest.TestCase):
             manifests = []
             for index, (selected, autocrlf) in enumerate((("source", "false"), ("source", "true"), ("windows", "true"))):
                 with self.subTest(platform=selected, autocrlf=autocrlf):
-                    subprocess.run(["git", "config", "core.autocrlf", autocrlf], cwd=root, check=True)
+                    # Apply conversion during checkout, rather than changing how
+                    # Git interprets files already written under another setting.
+                    checkout = Path(temporary) / f"checkout-{index}"
+                    subprocess.run(["git", "clone", "-q", "-c", f"core.autocrlf={autocrlf}",
+                                    str(root), str(checkout)], check=True, capture_output=True)
+                    self.assertEqual((checkout / "Cargo.lock").read_bytes(),
+                                     lock.replace(b"\n", b"\r\n") if autocrlf == "true" else lock)
                     output = Path(temporary) / f"output-{index}"
-                    with patch.object(release, "ROOT", root), \
+                    with patch.object(release, "ROOT", checkout), \
                             patch.object(release.dev, "select_platform", return_value=selected), \
                             patch.object(release, "build_platform", return_value="x86_64-pc-windows-msvc"):
-                        self.assertEqual(self.invoke("prepare", "--platform", selected, "--output", str(output)), 0)
+                        error = io.StringIO()
+                        with redirect_stdout(io.StringIO()), redirect_stderr(error):
+                            result = release.main(["prepare", "--platform", selected, "--output", str(output)])
+                        self.assertEqual(result, 0, error.getvalue())
                     archive = next(output.glob("*.zip"))
                     manifests.append(release.inspect_bundle(archive))
                     with zipfile.ZipFile(archive) as bundle:
